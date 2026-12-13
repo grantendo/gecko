@@ -30,8 +30,7 @@ struct Cli {
     #[arg(
         long,
         value_name = "PATH",
-        help = "Disc image to load on startup (ISO/RVZ/ZIP)",
-        conflicts_with = "dol"
+        help = "Disc image to load on startup (ISO/RVZ/ZIP); with --dol --wii it is inserted in the drive while the homebrew runs"
     )]
     dvd: Option<PathBuf>,
 
@@ -126,6 +125,11 @@ fn main() -> Result<()> {
 
     let initial = if let Some(dol_path) = cli.dol.as_ref() {
         let bytes = std::fs::read(dol_path).with_context(|| format!("read DOL {dol_path:?}"))?;
+        let disc = cli
+            .dvd
+            .as_ref()
+            .map(|p| std::fs::read(p).with_context(|| format!("read DVD {p:?}")))
+            .transpose()?;
         Some(boot::boot_dol(
             bytes,
             cli.wii,
@@ -137,6 +141,7 @@ fn main() -> Result<()> {
             shared.introspect.clone(),
             shared.starlet_lle.as_ref(),
             shared.sd_card_dir.as_deref(),
+            disc,
         ))
     } else if let Some(dvd_path) = cli.dvd.as_ref() {
         let bytes = std::fs::read(dvd_path).with_context(|| format!("read DVD {dvd_path:?}"))?;
