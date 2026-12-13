@@ -31,6 +31,8 @@ const CMD_READ_MULTIPLE_BLOCK: u8 = 18;
 const CMD_WRITE_SINGLE_BLOCK: u8 = 24;
 const CMD_WRITE_MULTIPLE_BLOCK: u8 = 25;
 const ACMD_SET_BUS_WIDTH: u8 = 6;
+const CMD_SWITCH_FUNCTION: u8 = 6;
+const SWITCH_STATUS_SIZE: usize = 64;
 const ACMD_SEND_OP_COND: u8 = 41;
 const CMD_APP_COMMAND: u8 = 55;
 
@@ -351,6 +353,23 @@ impl SdCard {
                 card.image_mut()[start..start + length].copy_from_slice(&data);
 
                 status.set_transfer_complete(true);
+                self.response[0] = card_status.raw();
+            }
+            // SWITCH_FUNC (CMD6, not after CMD55): answer with a 64-byte
+            // status block that offers only default speed in every group,
+            // so a driver asking about high speed carries on at default speed.
+            CMD_SWITCH_FUNCTION if !app_command => {
+                if command.dma() && command.read() {
+                    let mut block = [0u8; SWITCH_STATUS_SIZE];
+                    block[1] = 100; // maximum current, mA
+                    for group in 0..6 {
+                        // Supported-function bits, groups 6..1 at bytes 2..13:
+                        // only function 0 (default) in each.
+                        block[3 + group * 2] = 0x01;
+                    }
+                    memory.write(self.registers.dma_address, &block);
+                    status.set_transfer_complete(true);
+                }
                 self.response[0] = card_status.raw();
             }
             ACMD_SET_BUS_WIDTH if app_command && argument == BUS_WIDTH_4_BIT => {
