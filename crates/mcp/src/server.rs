@@ -96,7 +96,7 @@ pub struct GetTextureArgs {
     pub variant: Option<u32>,
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Deserialize, schemars::JsonSchema, Default)]
 pub struct SetPadArgs {
     pub stick_x: Option<u8>,
     pub stick_y: Option<u8>,
@@ -108,7 +108,7 @@ pub struct SetPadArgs {
     pub buttons: Option<u16>,
 }
 
-#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Deserialize, schemars::JsonSchema, Default)]
 pub struct SetWiimoteArgs {
     #[schemars(
         description = "Wiimote core button bitmask: A=0x0008, B=0x0004, ONE=0x0002, TWO=0x0001, MINUS=0x0010, HOME=0x0080, PLUS=0x1000, LEFT=0x0100, RIGHT=0x0200, DOWN=0x0400, UP=0x0800"
@@ -130,6 +130,10 @@ pub struct SetWiimoteArgs {
     pub ir_x: Option<u16>,
     #[schemars(description = "IR pointer Y in camera space (0..=767).")]
     pub ir_y: Option<u16>,
+    #[schemars(
+        description = "GameCube pad on port 1 while running a Wii game or homebrew. Omit it for no pad connected."
+    )]
+    pub gc_pad: Option<SetPadArgs>,
 }
 
 #[derive(Debug, Serialize)]
@@ -257,6 +261,7 @@ impl McpServer {
                 self.shared.queue.clone(),
                 self.shared.introspect.clone(),
                 self.shared.starlet_lle.as_ref(),
+                self.shared.sd_card_dir.as_deref(),
             )
         }))
         .map_err(|_| McpError::internal_error("emulator boot panicked", None))?;
@@ -556,32 +561,16 @@ impl McpServer {
     #[tool(description = "Update the GameCube controller (port 1) state. Unspecified fields stay at their last value.")]
     async fn set_pad(&self, Parameters(args): Parameters<SetPadArgs>) -> Result<CallToolResult, McpError> {
         require_loaded(&self.shared)?;
-        let mut pad = gecko::flipper::si::pad::PadStatus::default();
-        pad.connected = true;
-        if let Some(v) = args.stick_x {
-            pad.stick_x = v;
-        }
-        if let Some(v) = args.stick_y {
-            pad.stick_y = v;
-        }
-        if let Some(v) = args.substick_x {
-            pad.substick_x = v;
-        }
-        if let Some(v) = args.substick_y {
-            pad.substick_y = v;
-        }
-        if let Some(v) = args.trigger_left {
-            pad.trigger_left = v;
-        }
-        if let Some(v) = args.trigger_right {
-            pad.trigger_right = v;
-        }
-        if let Some(v) = args.buttons {
-            pad.buttons = v;
-        }
-        let input = gecko::HostInput::Gc(pad);
+        let pad = pad_from_args(&args);
         let mut s = self.shared.state.lock().unwrap();
-        s.backend.as_mut().unwrap().apply_host_input(&input);
+        let backend = s.backend.as_mut().unwrap();
+        // On a Wii the pad travels inside the Wii input; the Wii Remote and nunchuk go back to neutral.
+        let input = if backend.system_id() == gecko::WII {
+            wii_input(pad, &SetWiimoteArgs::default())
+        } else {
+            gecko::HostInput::Gc(pad)
+        };
+        backend.apply_host_input(&input);
         ok_json(&json!({"applied": true}))
     }
 
@@ -590,22 +579,8 @@ impl McpServer {
     )]
     async fn set_wiimote(&self, Parameters(args): Parameters<SetWiimoteArgs>) -> Result<CallToolResult, McpError> {
         require_loaded(&self.shared)?;
-        let input = gecko::HostInput::Wii {
-            gamecube_pad: gecko::flipper::si::pad::PadStatus::default(),
-            nunchuk_attached: true,
-            sideways: false,
-            wiimote_buttons: args.buttons.unwrap_or(0),
-            wiimote_shake: args.shake.unwrap_or(false),
-            nunchuk_buttons: args.nunchuk_buttons.unwrap_or(0),
-            nunchuk_stick_x: args
-                .nunchuk_stick_x
-                .unwrap_or(gecko::hollywood::starlet::hle::usb::NUNCHUK_STICK_CENTER),
-            nunchuk_stick_y: args
-                .nunchuk_stick_y
-                .unwrap_or(gecko::hollywood::starlet::hle::usb::NUNCHUK_STICK_CENTER),
-            ir_pointer: args.ir_x.zip(args.ir_y),
-            accel: None,
-        };
+        let pad = args.gc_pad.as_ref().map(pad_from_args).unwrap_or_default();
+        let input = wii_input(pad, &args);
         let mut s = self.shared.state.lock().unwrap();
         s.backend.as_mut().unwrap().apply_host_input(&input);
         ok_json(&json!({"applied": true}))
@@ -622,6 +597,52 @@ impl ServerHandler for McpServer {
                 "Headless gecko (GameCube/Wii) emulator. Tools: load_game, status, pause/resume, step, run_frames, run_until_pc, run_until_vsync, read_memory, write_memory, search_bytes, get_registers, disassemble, get_view, list_textures, get_texture, list_bound_textures, set_pad, set_wiimote."
                     .to_string(),
             )
+    }
+}
+
+fn pad_from_args(args: &SetPadArgs) -> gecko::flipper::si::pad::PadStatus {
+    let mut pad = gecko::flipper::si::pad::PadStatus::default();
+    pad.connected = true;
+    if let Some(v) = args.stick_x {
+        pad.stick_x = v;
+    }
+    if let Some(v) = args.stick_y {
+        pad.stick_y = v;
+    }
+    if let Some(v) = args.substick_x {
+        pad.substick_x = v;
+    }
+    if let Some(v) = args.substick_y {
+        pad.substick_y = v;
+    }
+    if let Some(v) = args.trigger_left {
+        pad.trigger_left = v;
+    }
+    if let Some(v) = args.trigger_right {
+        pad.trigger_right = v;
+    }
+    if let Some(v) = args.buttons {
+        pad.buttons = v;
+    }
+    pad
+}
+
+fn wii_input(gamecube_pad: gecko::flipper::si::pad::PadStatus, args: &SetWiimoteArgs) -> gecko::HostInput {
+    gecko::HostInput::Wii {
+        gamecube_pad,
+        nunchuk_attached: true,
+        sideways: false,
+        wiimote_buttons: args.buttons.unwrap_or(0),
+        wiimote_shake: args.shake.unwrap_or(false),
+        nunchuk_buttons: args.nunchuk_buttons.unwrap_or(0),
+        nunchuk_stick_x: args
+            .nunchuk_stick_x
+            .unwrap_or(gecko::hollywood::starlet::hle::usb::NUNCHUK_STICK_CENTER),
+        nunchuk_stick_y: args
+            .nunchuk_stick_y
+            .unwrap_or(gecko::hollywood::starlet::hle::usb::NUNCHUK_STICK_CENTER),
+        ir_pointer: args.ir_x.zip(args.ir_y),
+        accel: None,
     }
 }
 
