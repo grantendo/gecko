@@ -127,13 +127,19 @@ pub fn boot_dol(
     introspect: Arc<Mutex<Introspection>>,
     starlet_lle: Option<&gecko::ConsoleFiles>,
     sd_card_dir: Option<&Path>,
+    disc_bytes: Option<Vec<u8>>,
 ) -> BootResult {
     let dol = Dol::parse(dol_bytes);
     let sink = make_sink(gx, device, queue, introspect);
 
     let backend = if wii {
+        let mut emu = Wii::with_image_and_starlet_lle(&dol, starlet_lle, open_sd_card(sd_card_dir));
+        // A disc in the drive while the homebrew runs, such as RiftWii's Disc Channel.
+        if let Some(bytes) = disc_bytes {
+            emu.insert_dvd(image::load_dvd(bytes));
+        }
         Backend::Wii(finalize_wii(
-            Wii::with_image_and_starlet_lle(&dol, starlet_lle, open_sd_card(sd_card_dir)),
+            emu,
             dsp_rom,
             coef_rom,
             sink,
