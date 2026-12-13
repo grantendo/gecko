@@ -40,6 +40,13 @@ struct Cli {
 
     #[arg(
         long,
+        value_name = "FOLDER",
+        help = "Folder to import into an in-memory FAT SD card for Wii boots; changes are written back when the server exits"
+    )]
+    sd_card: Option<PathBuf>,
+
+    #[arg(
+        long,
         help = "Boot the DOL as a Wii executable instead of GameCube",
         requires = "dol"
     )]
@@ -105,6 +112,7 @@ fn main() -> Result<()> {
 
     let shared = Arc::new(Shared {
         starlet_lle: cli.console.clone().filter(|_| cli.starlet_lle),
+        sd_card_dir: cli.sd_card.clone(),
         state: Mutex::new(EmuState::new()),
         cv: Condvar::new(),
         gx: gx.clone(),
@@ -128,6 +136,7 @@ fn main() -> Result<()> {
             shared.queue.clone(),
             shared.introspect.clone(),
             shared.starlet_lle.as_ref(),
+            shared.sd_card_dir.as_deref(),
         ))
     } else if let Some(dvd_path) = cli.dvd.as_ref() {
         let bytes = std::fs::read(dvd_path).with_context(|| format!("read DVD {dvd_path:?}"))?;
@@ -141,6 +150,7 @@ fn main() -> Result<()> {
             shared.queue.clone(),
             shared.introspect.clone(),
             shared.starlet_lle.as_ref(),
+            shared.sd_card_dir.as_deref(),
         ))
     } else {
         None
@@ -158,6 +168,7 @@ fn main() -> Result<()> {
     }
 
     let worker_shared = shared.clone();
+    let exit_shared = shared.clone();
     std::thread::Builder::new()
         .name("mcp-emu".into())
         .spawn(move || worker::run(worker_shared))
@@ -174,6 +185,9 @@ fn main() -> Result<()> {
         service.waiting().await.context("rmcp waiting")?;
         anyhow::Ok(())
     })?;
+
+    // Drop the emulator on the way out so the SD card is written back to its folder.
+    exit_shared.state.lock().unwrap().backend = None;
 
     Ok(())
 }

@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use backend_wgpu::GxRenderer;
@@ -8,6 +9,15 @@ use image::Dol;
 
 use crate::sink::{Introspection, McpSink};
 use crate::state::Backend;
+
+/// Imports a host folder into an in-memory FAT SD card, or returns an empty slot.
+fn open_sd_card(folder: Option<&Path>) -> gecko::sdcard::SdCard {
+    match folder {
+        Some(path) => gecko::sdcard::SdCard::from_folder(path)
+            .unwrap_or_else(|err| panic!("failed to create SD card from {}: {err}", path.display())),
+        None => gecko::sdcard::SdCard::default(),
+    }
+}
 
 pub struct BootResult {
     pub backend: Backend,
@@ -64,6 +74,7 @@ pub fn boot(
     queue: wgpu::Queue,
     introspect: Arc<Mutex<Introspection>>,
     starlet_lle: Option<&gecko::ConsoleFiles>,
+    sd_card_dir: Option<&Path>,
 ) -> BootResult {
     let dvd = image::load_dvd(disc_bytes);
 
@@ -78,7 +89,10 @@ pub fn boot(
 
     let backend = if dvd.header().is_wii() {
         Backend::Wii(finalize_wii(
-            Wii::apploader_hle(dvd).starlet_lle(starlet_lle.cloned()).build(),
+            Wii::apploader_hle(dvd)
+                .starlet_lle(starlet_lle.cloned())
+                .sd_card(open_sd_card(sd_card_dir))
+                .build(),
             dsp_rom,
             coef_rom,
             sink,
@@ -112,13 +126,14 @@ pub fn boot_dol(
     queue: wgpu::Queue,
     introspect: Arc<Mutex<Introspection>>,
     starlet_lle: Option<&gecko::ConsoleFiles>,
+    sd_card_dir: Option<&Path>,
 ) -> BootResult {
     let dol = Dol::parse(dol_bytes);
     let sink = make_sink(gx, device, queue, introspect);
 
     let backend = if wii {
         Backend::Wii(finalize_wii(
-            Wii::with_image_and_starlet_lle(&dol, starlet_lle, gecko::sdcard::SdCard::default()),
+            Wii::with_image_and_starlet_lle(&dol, starlet_lle, open_sd_card(sd_card_dir)),
             dsp_rom,
             coef_rom,
             sink,
