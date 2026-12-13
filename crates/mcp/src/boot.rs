@@ -116,6 +116,26 @@ pub fn boot(
     }
 }
 
+/// Boots the Wii System Menu from the NAND through the real boot chain (Starlet LLE).
+pub fn boot_system_menu(
+    dsp_rom: Option<&[u8]>,
+    coef_rom: Option<&[u8]>,
+    gx: Arc<Mutex<GxRenderer>>,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    introspect: Arc<Mutex<Introspection>>,
+    files: &gecko::ConsoleFiles,
+    sd_card_dir: Option<&Path>,
+) -> BootResult {
+    let sink = make_sink(gx, device, queue, introspect);
+    let emu = Wii::boot_system_menu(files, open_sd_card(sd_card_dir));
+    BootResult {
+        backend: Backend::Wii(finalize_wii(emu, dsp_rom, coef_rom, sink)),
+        game_name: String::new(),
+        game_code: String::new(),
+    }
+}
+
 pub fn boot_dol(
     dol_bytes: Vec<u8>,
     wii: bool,

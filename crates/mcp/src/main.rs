@@ -39,6 +39,14 @@ struct Cli {
 
     #[arg(
         long,
+        help = "Boot the Wii System Menu from the NAND (needs --starlet-lle and the console files)",
+        requires = "starlet_lle",
+        conflicts_with_all = ["dol", "dvd"]
+    )]
+    system_menu: bool,
+
+    #[arg(
+        long,
         value_name = "FOLDER",
         help = "Folder to import into an in-memory FAT SD card for Wii boots; changes are written back when the server exits"
     )]
@@ -155,6 +163,17 @@ fn main() -> Result<()> {
             shared.queue.clone(),
             shared.introspect.clone(),
             shared.starlet_lle.as_ref(),
+            shared.sd_card_dir.as_deref(),
+        ))
+    } else if cli.system_menu {
+        Some(boot::boot_system_menu(
+            shared.dsp_rom.as_deref(),
+            shared.coef_rom.as_deref(),
+            shared.gx.clone(),
+            shared.device.clone(),
+            shared.queue.clone(),
+            shared.introspect.clone(),
+            shared.starlet_lle.as_ref().expect("--system-menu needs --starlet-lle"),
             shared.sd_card_dir.as_deref(),
         ))
     } else {
