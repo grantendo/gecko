@@ -1,4 +1,4 @@
-use std::path::Path;
+﻿use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use backend_wgpu::GxRenderer;
@@ -13,7 +13,7 @@ use crate::state::Backend;
 /// Imports a host folder into an in-memory FAT SD card, or returns an empty slot.
 fn open_sd_card(folder: Option<&Path>) -> gecko::sdcard::SdCard {
     match folder {
-        Some(path) => gecko::sdcard::SdCard::from_folder(path)
+        Some(path) => gecko::sdcard::SdCard::from_folder(path, false)
             .unwrap_or_else(|err| panic!("failed to create SD card from {}: {err}", path.display())),
         None => gecko::sdcard::SdCard::default(),
     }
