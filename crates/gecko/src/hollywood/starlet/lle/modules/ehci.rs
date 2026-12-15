@@ -22,6 +22,7 @@ const CONNECT_CHANGE: u32 = 2;
 const ENABLED: u32 = 4;
 const SUSPEND: u32 = 1 << 7;
 const RESET: u32 = 1 << 8;
+const LINE_J: u32 = 2 << 10; // line status J: a full-speed device
 const POWER: u32 = 1 << 12;
 const OWNER: u32 = 1 << 13;
 const WAKE_ENABLES: u32 = 7 << 20;
@@ -228,6 +229,11 @@ impl Ehci {
         }
         if configured != 0 {
             self.registers.insert(PORT_START, POWER | CONNECTED | CONNECT_CHANGE);
+            // Port 2 has a built-in full-speed device on a real Wii, which drivers hand to
+            // the USB 1.1 controller. d2x's EHCI module waits until this port reads anything
+            // but a bare 0x1000 before it releases the ports (ehci_release_ports), so a
+            // powered empty port stalls it for good.
+            self.registers.insert(PORT_START + 8, POWER | CONNECTED | LINE_J);
             self.events |= EVENT_PORT_CHANGE;
         }
     }
