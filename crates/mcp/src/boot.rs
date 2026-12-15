@@ -1,4 +1,4 @@
-﻿use std::path::Path;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use backend_wgpu::GxRenderer;
@@ -10,10 +10,12 @@ use image::Dol;
 use crate::sink::{Introspection, McpSink};
 use crate::state::Backend;
 
-/// Imports a host folder into an in-memory FAT SD card, or returns an empty slot.
+/// Imports a host folder into an in-memory FAT SD card, or returns an empty slot. `GECKO_SDHC=1` makes it a
+/// high-capacity card (as `tinyapp --sdhc`), for folders that hold more than a standard card's 1 GiB.
 fn open_sd_card(folder: Option<&Path>) -> gecko::sdcard::SdCard {
+    let high_capacity = std::env::var_os("GECKO_SDHC").is_some_and(|value| value != "0");
     match folder {
-        Some(path) => gecko::sdcard::SdCard::from_folder(path, false)
+        Some(path) => gecko::sdcard::SdCard::from_folder(path, high_capacity)
             .unwrap_or_else(|err| panic!("failed to create SD card from {}: {err}", path.display())),
         None => gecko::sdcard::SdCard::default(),
     }
