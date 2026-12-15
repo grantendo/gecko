@@ -533,6 +533,9 @@ impl<B: Bus> GuestMem for Memory<B> {
         for page in (start..=end).step_by(page_bytes as usize) {
             if let Some(token) = cpu.code_page(bus, page as u32) {
                 output.push(CodeDependency(token));
+                // The low half is the physical page: watch it for code the PowerPC (or a DMA)
+                // writes, such as an IOS patch made from the PowerPC side.
+                bus.note_code_page(token as u32);
             }
         }
     }
@@ -643,6 +646,7 @@ pub struct StarletJit {
     scratch: Vec<u8>,
     listed: HashSet<CodeLocation>,
     dispatched: Option<CodeLocation>,
+    written: Vec<u32>,
 }
 
 unsafe impl Send for StarletJit {}
@@ -695,10 +699,23 @@ impl StarletJit {
             scratch: Vec::new(),
             listed: HashSet::new(),
             dispatched: None,
+            written: Vec::new(),
         }
     }
 
     pub fn run<B: Bus>(&mut self, cpu: &mut Cpu, bus: &mut B, instruction_limit: i32) -> u64 {
+        // Code compiled from a page the PowerPC (or a DMA) wrote since the last run is stale. The
+        // ARM9 would fetch the new instructions once its old lines left the instruction cache;
+        // compiled blocks never leave, so drop the ones from those pages.
+        self.written.clear();
+        bus.take_written_code_pages(&mut self.written);
+        if !self.written.is_empty() {
+            let written = &self.written;
+            self.jit
+                .retain_dependencies(|dependency| !written.contains(&(dependency.0 as u32)))
+                .unwrap_or_else(|error| panic!("cannot drop rewritten Starlet JIT blocks: {error}"));
+        }
+
         let flushes = cpu.cp15.translations.flushes();
 
         if let Some(fastmem) = &self.fastmem
@@ -797,6 +814,7 @@ impl StarletJit {
                     self.jit
                         .clear()
                         .unwrap_or_else(|error| panic!("cannot clear the Starlet JIT: {error}"));
+                    bus.forget_code_pages();
                 }
             }
             Exit::DataAbort => {

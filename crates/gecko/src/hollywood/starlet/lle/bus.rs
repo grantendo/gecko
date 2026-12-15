@@ -455,8 +455,18 @@ impl<const SYSTEM: SystemId> Bus<'_, SYSTEM> {
     }
 
     fn write<const N: usize>(&mut self, address: u32, value: [u8; N]) {
-        let (mut memory, _) = self.memory_access();
-        if memory.store(address, &value) {
+        // A store by the Starlet CPU itself: not one the JIT has to watch for (see
+        // arm::Bus::take_written_code_pages).
+        #[cfg(feature = "jit")]
+        {
+            self.mmio.starlet_storing = true;
+        }
+        let stored = self.memory_access().0.store(address, &value);
+        #[cfg(feature = "jit")]
+        {
+            self.mmio.starlet_storing = false;
+        }
+        if stored {
             return;
         }
 
@@ -672,5 +682,20 @@ impl<const SYSTEM: SystemId> arm::Bus for Bus<'_, SYSTEM> {
     fn semihosting_write(&mut self, bytes: &[u8]) -> Option<u32> {
         self.console_write(bytes);
         Some(0)
+    }
+
+    #[cfg(feature = "jit")]
+    fn note_code_page(&mut self, page: u32) {
+        self.mmio.watch_starlet_code_page(page);
+    }
+
+    #[cfg(feature = "jit")]
+    fn take_written_code_pages(&mut self, pages: &mut Vec<u32>) {
+        self.mmio.take_starlet_written_pages(pages);
+    }
+
+    #[cfg(feature = "jit")]
+    fn forget_code_pages(&mut self) {
+        self.mmio.forget_starlet_code_pages();
     }
 }

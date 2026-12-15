@@ -277,6 +277,8 @@ impl StarletLle {
                 let jit = match &mut self.jit {
                     Some((current, jit)) if *current == mapping => jit,
                     slot => {
+                        // A new JIT starts with no blocks: stop watching the old one's pages.
+                        bus.mmio.forget_starlet_code_pages();
                         let fastmem = bus
                             .mmio
                             .starlet_fastmem(|space| bus.hw.internal_memory.map_fastmem(space, mapping));

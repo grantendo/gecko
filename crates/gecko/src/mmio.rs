@@ -43,6 +43,9 @@ const MEM2_DIRTY_PAGES: usize = MEM2_SIZE.div_ceil(MEMORY_DIRTY_PAGE_BYTES);
 pub const PHYS_MASK: u32 = 0x3FFF_FFFF;
 
 pub const MEM1_LINES: usize = RAM_SIZE >> CODE_LINE_SHIFT as usize;
+/// The Starlet MMU's small page: the unit the Starlet JIT's code is watched in.
+#[cfg(feature = "jit")]
+const STARLET_PAGE_SHIFT: u32 = 12;
 pub const MEM2_LINES: usize = MEM2_SIZE >> CODE_LINE_SHIFT as usize;
 
 #[repr(C)]
@@ -71,6 +74,16 @@ pub struct Mmio<const SYSTEM: SystemId> {
     efb_writeback_ranges: Vec<std::ops::Range<u32>>,
     #[cfg(feature = "jit")]
     pub pending_icbi: FxHashSet<u32>,
+    /// Physical 4 KiB pages (address >> 12) the Starlet JIT compiled code from. They are marked
+    /// as code like the PowerPC JIT's lines, so PowerPC stores to them leave fastmem and are seen.
+    #[cfg(feature = "jit")]
+    starlet_code_pages: FxHashSet<u32>,
+    /// The pages of `starlet_code_pages` written from outside the Starlet since its JIT last ran.
+    #[cfg(feature = "jit")]
+    starlet_written_pages: FxHashSet<u32>,
+    /// Set while the Starlet CPU itself stores to memory.
+    #[cfg(feature = "jit")]
+    pub(crate) starlet_storing: bool,
     #[cfg(feature = "jit")]
     pub(crate) fastmem: Option<fastmem::Fastmem>,
     #[cfg(feature = "jit")]
@@ -217,6 +230,12 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
             pending_icbi: FxHashSet::default(),
             #[cfg(feature = "jit")]
             jit_dirty: 0,
+            #[cfg(feature = "jit")]
+            starlet_code_pages: FxHashSet::default(),
+            #[cfg(feature = "jit")]
+            starlet_written_pages: FxHashSet::default(),
+            #[cfg(feature = "jit")]
+            starlet_storing: false,
             #[cfg(feature = "jit")]
             fastmem_base: fastmem.as_ref().map_or(0, |mapping| mapping.base()),
             #[cfg(feature = "jit")]
@@ -614,6 +633,63 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         if let Some(mapping) = &mut self.fastmem {
             mapping.clear_code(&self.fastmem_lut);
         }
+
+        // That also took the marks off the Starlet JIT's pages: put them back.
+        #[cfg(feature = "jit")]
+        for page in self.starlet_code_pages.iter().copied().collect::<Vec<_>>() {
+            self.mark_code(page << STARLET_PAGE_SHIFT, 1 << STARLET_PAGE_SHIFT);
+        }
+    }
+
+    /// Starts watching a physical 4 KiB page the Starlet JIT compiled code from.
+    #[cfg(feature = "jit")]
+    pub(crate) fn watch_starlet_code_page(&mut self, page: u32) {
+        let address = page << STARLET_PAGE_SHIFT;
+        if Self::code_refcount_index(address).is_some() && self.starlet_code_pages.insert(page) {
+            self.mark_code(address, 1 << STARLET_PAGE_SHIFT);
+        }
+    }
+
+    /// Moves the watched pages written from outside the Starlet into `pages` and stops watching
+    /// them; the Starlet JIT drops their blocks, and watches them again once it compiles them anew.
+    #[cfg(feature = "jit")]
+    pub(crate) fn take_starlet_written_pages(&mut self, pages: &mut Vec<u32>) {
+        if self.starlet_written_pages.is_empty() {
+            return;
+        }
+
+        pages.extend(self.starlet_written_pages.drain());
+        for &page in pages.iter() {
+            if self.starlet_code_pages.remove(&page) {
+                self.unmark_code(page << STARLET_PAGE_SHIFT, 1 << STARLET_PAGE_SHIFT);
+            }
+        }
+    }
+
+    /// Stops watching every page, after the Starlet JIT dropped all of its blocks.
+    #[cfg(feature = "jit")]
+    pub(crate) fn forget_starlet_code_pages(&mut self) {
+        self.starlet_written_pages.clear();
+        for page in self.starlet_code_pages.drain().collect::<Vec<_>>() {
+            self.unmark_code(page << STARLET_PAGE_SHIFT, 1 << STARLET_PAGE_SHIFT);
+        }
+    }
+
+    /// Called for every tracked change of MEM1 or MEM2.
+    #[cfg(feature = "jit")]
+    #[inline(always)]
+    fn note_starlet_code_write(&mut self, phys: u32, len: u32) {
+        if self.starlet_code_pages.is_empty() || self.starlet_storing || len == 0 {
+            return;
+        }
+
+        let first = phys >> STARLET_PAGE_SHIFT;
+        let last = phys.saturating_add(len - 1) >> STARLET_PAGE_SHIFT;
+        for page in first..=last {
+            if self.starlet_code_pages.contains(&page) {
+                self.starlet_written_pages.insert(page);
+            }
+        }
     }
 
     #[inline]
@@ -631,6 +707,9 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         if len == 0 {
             return;
         }
+
+        #[cfg(feature = "jit")]
+        self.note_starlet_code_write(phys, len);
 
         let Some(last_phys) = phys.checked_add(len - 1) else {
             return;
@@ -656,6 +735,7 @@ impl<const SYSTEM: SystemId> Mmio<SYSTEM> {
         };
 
         let lines = lines.min((end - phys) / CODE_LINE_BYTES + 1);
+        self.note_starlet_code_write(phys, lines * CODE_LINE_BYTES);
         let page_bytes = MEMORY_DIRTY_PAGE_BYTES as u32;
         let mut line = phys;
         let mut left = lines;
